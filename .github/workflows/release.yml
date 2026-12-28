@@ -1,0 +1,64 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows-arm64:
+    name: Windows ARM64
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # build.sh can't run with Windows line endings.
+      - name: Keep Unix line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run Tests
+        run: go test -v ./...
+
+      - name: Build and package
+        run: |
+          version="$(sed -n 's/^VERSION="\(.*\)"/\1/p' build.sh)"
+          name="caire-$version-windows-arm64"
+          mkdir -p "packages/$name"
+          NOCOPY=1 GOOS=windows GOARCH=arm64 bash ./build.sh
+          mv caire "packages/$name/caire.exe"
+          cp README.md "packages/$name"
+          cd packages
+          # Git Bash has no zip, but the tar shipped with Windows writes zip files.
+          /c/Windows/System32/tar.exe -a -cf "$name.zip" "$name"
+
+      - name: Test the package
+        run: |
+          mkdir unpacked
+          /c/Windows/System32/tar.exe -xf packages/*.zip -C unpacked
+          bin="$(ls unpacked/*/caire.exe)"
+          go version -m "$bin" | grep "GOARCH=arm64"
+          "$bin" -in testdata/sample.jpg -out smoke.jpg -width 660 -preview=false
+          test -s smoke.jpg
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" packages/*.zip --verify-tag \
+            --generate-notes --title "$GITHUB_REF_NAME" "${flags[@]}"
